@@ -1048,9 +1048,16 @@ var _layer_signaling = null
 var _catalogs = {}
 var _all_panels = []
 var _rb_override_label = null
+var _rb_override_reset = null
 
 # shared
 var _mode_selector = null
+var _mode_card = null
+var _top_fill_panel = null
+var _top_fill_buttons = {}
+var _top_fill_subpanels = {}
+var _top_fill_controls = {}
+var _syncing_top_fill: bool = false
 
 # Pattern Fill section
 var _pf_section       = null
@@ -1078,7 +1085,7 @@ var _rb_template_status = null
 var _rb_name_dialog = null
 var _rb_name_edit = null
 var _rb_renaming_template = null
-var _rb_sub_mode_selector     = null   # OptionButton
+var _rb_sub_mode: int         = 0
 var _rb_floor_toggle          = null   # Button (collapsible Floor header)
 var _rb_floor_body            = null   # VBoxContainer
 var _rb_pattern_panel         = null   # PatternPanel
@@ -1181,8 +1188,9 @@ func build(panel):
 	root.add_child(title)
 	root.add_child(HSeparator.new())
 
-	# ---- Mode selector card ----
+	# ---- Mode selector card (hidden when GuidesLines top bar is active) ----
 	var mode_card = _create_section_card("Mode")
+	_mode_card = mode_card.card
 	_mode_selector = OptionButton.new()
 	_mode_selector.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_mode_selector.add_item("Floor Fill",  Mode.PATTERN_FILL)
@@ -1257,6 +1265,10 @@ func build(panel):
 	# or park it hidden inside root so headless tests free it with the panel.
 	_attach_right_panel()
 
+	# Build compact top-bar Fill panel (mounted into GuidesLines Row 2 when active).
+	_build_top_fill_panel()
+	park_top_fill_panel()
+
 	# Show only the first mode's section
 	_show_section(Mode.PATTERN_FILL)
 
@@ -1283,8 +1295,7 @@ func bind_features() -> void:
 	_rb_path_panel.bind_feature(_tool._room_builder._path_builder if _tool._room_builder else null)
 	_rf_roof_panel.bind_feature(_tool._roof_builder)
 	_wf_water_panel.bind_feature(_tool._water_fill)
-	if _rb_sub_mode_selector:
-		_on_rb_sub_mode(_rb_sub_mode_selector.selected)
+	set_rb_sub_mode(_rb_sub_mode, false)
 	if _tool._room_builder and _rb_draft_outlines_dirty:
 		_save_draft_outline_from_panel()
 		var entries = []
@@ -1574,32 +1585,17 @@ func _build_room_builder_section(resource_slots: Dictionary = {}) -> VBoxContain
 	var setup_card = _create_section_card("Room Setup")
 	var setup_body = setup_card.body
 	var source_hint = Label.new()
-	source_hint.text = "Uses the selected GuidesLines template/group, or its Shape settings."
+	source_hint.text = "Uses GuidesLines top bar for Shape/Template and Overlap modes."
 	source_hint.autowrap = true
 	source_hint.add_color_override("font_color", Color(0.75, 0.78, 0.84, 0.85))
 	setup_body.add_child(source_hint)
-
-	# ---- Sub-mode selector ----
-	var sub_mode_label = Label.new()
-	sub_mode_label.text = "Sub-mode:"
-	setup_body.add_child(sub_mode_label)
-
-	_rb_sub_mode_selector = OptionButton.new()
-	_rb_sub_mode_selector.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_rb_sub_mode_selector.add_item("Single",     0)
-	_rb_sub_mode_selector.add_item("Merge",      1)
-	_rb_sub_mode_selector.add_item("Conforming", 2)
-	_rb_sub_mode_selector.add_item("Wrapping",   3)
-	_rb_sub_mode_selector.add_item("Difference", 4)
-	_rb_sub_mode_selector.selected = 0
-	_rb_sub_mode_selector.connect("item_selected", self, "_on_rb_sub_mode")
-	setup_body.add_child(_rb_sub_mode_selector)
 	_build_room_templates(setup_body)
 	_rb_override_label = FeaturePanel._label("")
 	setup_body.add_child(_rb_override_label)
 	var reset = Button.new()
 	reset.text = "Reset rotation / scale"
 	reset.connect("pressed", self, "_reset_room_overrides")
+	_rb_override_reset = reset
 	setup_body.add_child(reset)
 	update_room_overrides()
 	sec.add_child(setup_card.card)
@@ -1901,8 +1897,7 @@ func apply_room_template(template) -> bool:
 		for entry in restored_outlines:
 			if entry.mode == 1:
 				entry.settings["active_color"] = Color.white
-	_rb_sub_mode_selector.select(template.sub_mode)
-	_on_rb_sub_mode(template.sub_mode)
+	set_rb_sub_mode(template.sub_mode, true)
 	if not restored_outlines.empty():
 		_tool._room_builder.set_outlines(restored_outlines, 0)
 	_load_active_outline_into_ui()
@@ -1954,6 +1949,7 @@ func sample_at(panel, level, position: Vector2) -> bool:
 	if settings.empty(): return false
 	if panel.sample_category == "Paths" and panel.color_picker.disabled: settings.color = Color.white
 	panel.apply_sample(settings)
+	_sync_top_fill_panel()
 	return true
 
 static func read_sample(category: String, node) -> Dictionary:
@@ -1987,8 +1983,10 @@ func update_active_mode(mode: int, gl) -> void:
 		_rb_path_panel.update_camt_color_state(gl)
 	elif mode == Mode.ROOF_BUILDER:
 		sync_roof_settings(gl)
+		_sync_top_fill_panel()
 	elif mode == Mode.WATER_FILL:
 		_wf_water_panel.sync_level_settings(gl)
+		_sync_top_fill_panel()
 
 func sync_roof_settings(gl) -> void:
 	_rf_roof_panel.sync_level_settings(gl)
@@ -1996,6 +1994,7 @@ func sync_roof_settings(gl) -> void:
 func shutdown() -> void:
 	release_all_grid_menus()
 	_destroy_right_panel()
+	_destroy_top_fill_panel()
 	if _wf_water_panel: _wf_water_panel.bind_feature(null)
 	_root = null
 	_tool = null
@@ -2074,6 +2073,7 @@ func _show_section(mode: int):
 	if _rf_section: _rf_section.visible = (mode == Mode.ROOF_BUILDER)
 	if _wf_section: _wf_section.visible = (mode == Mode.WATER_FILL)
 	update_resource_panel_state()
+	_sync_top_fill_panel()
 	if _tool and _tool.is_enabled:
 		try_build_grid_menus(mode)
 	elif _tool and _tool.parent_mod:
@@ -2083,6 +2083,17 @@ func _show_section(mode: int):
 # CALLBACKS — MODE
 # ============================================================================
 
+func select_mode(mode: int) -> void:
+	if _mode_selector:
+		for i in range(_mode_selector.get_item_count()):
+			if _mode_selector.get_item_id(i) == mode:
+				_mode_selector.set_block_signals(true)
+				_mode_selector.select(i)
+				_mode_selector.set_block_signals(false)
+				break
+	_tool._set_mode(mode)
+	_show_section(mode)
+
 func _on_floor_fill_selected(index):
 	_tool.cancel_sampling()
 	_tool._clear_previews()
@@ -2090,11 +2101,14 @@ func _on_floor_fill_selected(index):
 	_pf_pattern_container.visible = index == 0
 	_pf_tile_container.visible = index == 1
 	update_resource_panel_state()
+	_sync_top_fill_panel()
 	if _tool.is_enabled: try_build_grid_menus(Mode.PATTERN_FILL)
 
 func _on_mode_selected(index):
 	var mode = _mode_selector.get_item_id(index)
 	_tool._set_mode(mode)
+	if _tool.has_method("sync_gl_marker_type_for_mode"):
+		_tool.sync_gl_marker_type_for_mode(mode)
 	_show_section(mode)
 
 # ============================================================================
@@ -2122,9 +2136,18 @@ func _on_layers_changed() -> void:
 # CALLBACKS — ROOM BUILDER
 # ============================================================================
 
-func _on_rb_sub_mode(index: int):
-	if _tool._room_builder:
+func get_rb_sub_mode() -> int:
+	return _rb_sub_mode
+
+func set_rb_sub_mode(index: int, sync_gl: bool = true) -> void:
+	_rb_sub_mode = index
+	if _tool and _tool._room_builder:
 		_tool._room_builder.active_sub_mode = index
+	if sync_gl and _tool and _tool.has_method("sync_gl_overlap_from_room_sub_mode"):
+		_tool.sync_gl_overlap_from_room_sub_mode()
+
+func _on_rb_sub_mode(index: int):
+	set_rb_sub_mode(index, true)
 
 func _on_rb_fill_selected(index: int):
 	_tool.cancel_sampling()
@@ -2345,12 +2368,311 @@ func _on_rb_outline_name_confirmed():
 	rebuild_room_outlines()
 
 func update_room_overrides() -> void:
+	var show_overrides = not (_tool != null and _tool._top_bar_acquired and _tool.active_room_template < 0)
 	if _rb_override_label:
 		var room = _tool._room_builder
 		_rb_override_label.text = "Rotation offset: %.1f deg | Scale: %.2fx" % [room.shape_angle_offset if room else 0.0, room.shape_scale_factor if room else 1.0]
+		_rb_override_label.visible = show_overrides
+	if _rb_override_reset:
+		_rb_override_reset.visible = show_overrides
 
 func _reset_room_overrides() -> void:
 	if _tool._room_builder:
 		_tool._room_builder.shape_angle_offset = 0.0
 		_tool._room_builder.shape_scale_factor = 1.0
 	update_room_overrides()
+
+# ============================================================================
+# TOP-BAR FILL PANEL (mounted into GuidesLines Row 2 when Fill is active)
+# ============================================================================
+
+func get_top_fill_panel():
+	return _top_fill_panel if is_instance_valid(_top_fill_panel) else null
+
+func park_top_fill_panel() -> void:
+	if not is_instance_valid(_top_fill_panel):
+		return
+	_top_fill_panel.visible = false
+	if is_instance_valid(_root) and _top_fill_panel.get_parent() != _root:
+		if _top_fill_panel.get_parent() != null:
+			_top_fill_panel.get_parent().remove_child(_top_fill_panel)
+		_root.add_child(_top_fill_panel)
+
+func _destroy_top_fill_panel() -> void:
+	if is_instance_valid(_top_fill_panel):
+		var in_tree = _top_fill_panel.is_inside_tree()
+		if _top_fill_panel.get_parent() != null:
+			_top_fill_panel.get_parent().remove_child(_top_fill_panel)
+		if in_tree:
+			_top_fill_panel.queue_free()
+		else:
+			_top_fill_panel.free()
+	_top_fill_panel = null
+	_top_fill_buttons.clear()
+	_top_fill_subpanels.clear()
+	_top_fill_controls.clear()
+
+func update_top_bar_mode_state(top_bar_active: bool) -> void:
+	if is_instance_valid(_mode_card):
+		_mode_card.visible = not top_bar_active
+	update_room_overrides()
+	_sync_top_fill_panel()
+
+func _create_top_spin(label_text: String, minimum: float, maximum: float, step: float, value: float, width: float, target_control, allow_greater: bool = false) -> HBoxContainer:
+	var row = HBoxContainer.new()
+	row.add_constant_override("separation", 4)
+	var lbl = Label.new()
+	lbl.text = label_text
+	lbl.valign = Label.VALIGN_CENTER
+	row.add_child(lbl)
+	var spin = SpinBox.new()
+	spin.min_value = minimum
+	spin.max_value = maximum
+	spin.step = step
+	spin.value = value
+	spin.allow_greater = allow_greater
+	spin.rect_min_size = Vector2(width, 0)
+	spin.connect("value_changed", self, "_on_top_spin_changed", [target_control])
+	if is_instance_valid(target_control) and not target_control.is_connected("value_changed", self, "_on_sidebar_mirror_changed"):
+		target_control.connect("value_changed", self, "_on_sidebar_mirror_changed")
+	row.add_child(spin)
+	return row
+
+func _create_top_check(text: String, pressed: bool, target_control) -> CheckButton:
+	var check = CheckButton.new()
+	check.text = text
+	check.pressed = pressed
+	check.connect("toggled", self, "_on_top_check_changed", [target_control])
+	if is_instance_valid(target_control) and not target_control.is_connected("toggled", self, "_on_sidebar_mirror_changed"):
+		target_control.connect("toggled", self, "_on_sidebar_mirror_changed")
+	return check
+
+func _create_top_option(items: Array, target_control) -> OptionButton:
+	var opt = OptionButton.new()
+	for item in items:
+		opt.add_item(item)
+	opt.connect("item_selected", self, "_on_top_option_changed", [target_control])
+	if is_instance_valid(target_control) and not target_control.is_connected("item_selected", self, "_on_sidebar_mirror_changed"):
+		target_control.connect("item_selected", self, "_on_sidebar_mirror_changed")
+	return opt
+
+func _build_top_fill_panel() -> void:
+	_top_fill_buttons.clear()
+	_top_fill_subpanels.clear()
+	_top_fill_controls.clear()
+
+	var root = HBoxContainer.new()
+	root.name = "BuildingPlannerTopFillPanel"
+	root.alignment = BoxContainer.ALIGN_CENTER
+	root.add_constant_override("separation", 8)
+	_top_fill_panel = root
+
+	# 5 Fill-family tool buttons
+	var mode_row = HBoxContainer.new()
+	mode_row.alignment = BoxContainer.ALIGN_CENTER
+	mode_row.add_constant_override("separation", 4)
+	var tool_defs = [
+		[Mode.PATTERN_FILL, "Floor", "Floor Fill (Pattern / Smart Tiles)"],
+		[Mode.WALL_BUILDER, "Wall",  "Wall Builder"],
+		[Mode.PATH_BUILDER, "Path",  "Path Builder"],
+		[Mode.ROOF_BUILDER, "Roof",  "Roof Builder"],
+		[Mode.WATER_FILL,   "Water", "Water Fill"],
+	]
+	for def in tool_defs:
+		var btn = Button.new()
+		btn.text = def[1]
+		btn.toggle_mode = true
+		btn.hint_tooltip = def[2]
+		btn.rect_min_size = Vector2(48, 28)
+		btn.connect("pressed", self, "_on_top_fill_tool_pressed", [def[0]])
+		_top_fill_buttons[def[0]] = btn
+		mode_row.add_child(btn)
+	root.add_child(mode_row)
+	root.add_child(VSeparator.new())
+
+	# Floor Fill quick settings
+	var pf_row = HBoxContainer.new()
+	pf_row.alignment = BoxContainer.ALIGN_CENTER
+	pf_row.add_constant_override("separation", 6)
+	var pf_type = _create_top_option(["Pattern", "Smart Tiles"], _pf_fill_selector)
+	_top_fill_controls["pf_type"] = pf_type
+	pf_row.add_child(pf_type)
+
+	var pf_pat_sub = HBoxContainer.new()
+	pf_pat_sub.alignment = BoxContainer.ALIGN_CENTER
+	pf_pat_sub.add_constant_override("separation", 6)
+	var pf_rot = _create_top_spin("Rot:", 0, 360, 1, 0, 58.0, _pf_pattern_panel.rotation_spin)
+	_top_fill_controls["pf_rot"] = pf_rot.get_child(1)
+	pf_pat_sub.add_child(pf_rot)
+	var pf_outline = _create_top_check("Outline", false, _pf_pattern_panel.outline_check)
+	_top_fill_controls["pf_outline"] = pf_outline
+	pf_pat_sub.add_child(pf_outline)
+	_top_fill_controls["pf_pat_sub"] = pf_pat_sub
+	pf_row.add_child(pf_pat_sub)
+
+	var pf_tile_erase = _create_top_check("Erase", false, _pf_tile_panel._controls.get("erase"))
+	pf_tile_erase.hint_tooltip = "Erase native floor in region"
+	pf_tile_erase.visible = false
+	_top_fill_controls["pf_tile_erase"] = pf_tile_erase
+	pf_row.add_child(pf_tile_erase)
+	_top_fill_subpanels[Mode.PATTERN_FILL] = pf_row
+	root.add_child(pf_row)
+
+	# Wall Builder quick settings
+	var wb_row = HBoxContainer.new()
+	wb_row.alignment = BoxContainer.ALIGN_CENTER
+	wb_row.add_constant_override("separation", 6)
+	wb_row.visible = false
+	var wb_offset = _create_top_spin("Offset:", -8192.0, 8192.0, 1.0, 0.0, 62.0, _wb_wall_panel.offset_spin)
+	_top_fill_controls["wb_offset"] = wb_offset.get_child(1)
+	wb_row.add_child(wb_offset)
+	var wb_rev = _create_top_check("Rev", false, _wb_wall_panel.reverse_check)
+	wb_rev.hint_tooltip = "Reverse direction"
+	_top_fill_controls["wb_rev"] = wb_rev
+	wb_row.add_child(wb_rev)
+	var wb_shadow = _create_top_check("Shadow", true, _wb_wall_panel.shadow_check)
+	_top_fill_controls["wb_shadow"] = wb_shadow
+	wb_row.add_child(wb_shadow)
+	var wb_bevel = _create_top_check("Bevel", true, _wb_wall_panel.bevel_check)
+	_top_fill_controls["wb_bevel"] = wb_bevel
+	wb_row.add_child(wb_bevel)
+	_top_fill_subpanels[Mode.WALL_BUILDER] = wb_row
+	root.add_child(wb_row)
+
+	# Path Builder quick settings
+	var pb_row = HBoxContainer.new()
+	pb_row.alignment = BoxContainer.ALIGN_CENTER
+	pb_row.add_constant_override("separation", 6)
+	pb_row.visible = false
+	var pb_width = _create_top_spin("Width:", 0.1, 10.0, 0.1, 1.0, 56.0, _pb_path_panel.width_spin)
+	_top_fill_controls["pb_width"] = pb_width.get_child(1)
+	pb_row.add_child(pb_width)
+	var pb_offset = _create_top_spin("Offset:", -8192.0, 8192.0, 1.0, 0.0, 62.0, _pb_path_panel.offset_spin)
+	_top_fill_controls["pb_offset"] = pb_offset.get_child(1)
+	pb_row.add_child(pb_offset)
+	var pb_rev = _create_top_check("Rev", false, _pb_path_panel.reverse_check)
+	pb_rev.hint_tooltip = "Reverse direction"
+	_top_fill_controls["pb_rev"] = pb_rev
+	pb_row.add_child(pb_rev)
+	var pb_sort = _create_top_option(["Over", "Under"], _pb_path_panel.sorting_option)
+	_top_fill_controls["pb_sort"] = pb_sort
+	pb_row.add_child(pb_sort)
+	_top_fill_subpanels[Mode.PATH_BUILDER] = pb_row
+	root.add_child(pb_row)
+
+	# Roof Builder quick settings
+	var rf_row = HBoxContainer.new()
+	rf_row.alignment = BoxContainer.ALIGN_CENTER
+	rf_row.add_constant_override("separation", 6)
+	rf_row.visible = false
+	var rf_width = _create_top_spin("Width:", 1.0, 8192.0, 1.0, 50.0, 62.0, _rf_roof_panel.width_spin, true)
+	_top_fill_controls["rf_width"] = rf_width.get_child(1)
+	rf_row.add_child(rf_width)
+	var rf_type = _create_top_option(["Gable", "Hip", "Dormer"], _rf_roof_panel.type_option)
+	_top_fill_controls["rf_type"] = rf_type
+	rf_row.add_child(rf_type)
+	var rf_place = _create_top_option(["Ridge", "Expand", "Inset"], _rf_roof_panel.placement_mode_option)
+	_top_fill_controls["rf_place"] = rf_place
+	rf_row.add_child(rf_place)
+	var rf_sort = _create_top_option(["Over", "Under"], _rf_roof_panel.sorting_option)
+	_top_fill_controls["rf_sort"] = rf_sort
+	rf_row.add_child(rf_sort)
+	_top_fill_subpanels[Mode.ROOF_BUILDER] = rf_row
+	root.add_child(rf_row)
+
+	# Water Fill quick settings
+	var wf_row = HBoxContainer.new()
+	wf_row.alignment = BoxContainer.ALIGN_CENTER
+	wf_row.add_constant_override("separation", 6)
+	wf_row.visible = false
+	var wf_blend = _create_top_spin("Blend:", 0.5, 4.0, 0.1, 1.5, 58.0, _wf_water_panel.blend_spin)
+	_top_fill_controls["wf_blend"] = wf_blend.get_child(1)
+	wf_row.add_child(wf_blend)
+	var wf_border = _create_top_check("No Border", false, _wf_water_panel.border_check)
+	wf_border.hint_tooltip = "Disable border (entire level)"
+	_top_fill_controls["wf_border"] = wf_border
+	wf_row.add_child(wf_border)
+	_top_fill_subpanels[Mode.WATER_FILL] = wf_row
+	root.add_child(wf_row)
+
+func _on_top_fill_tool_pressed(mode: int) -> void:
+	select_mode(mode)
+	if _tool and _tool.has_method("sync_gl_marker_type_for_mode"):
+		_tool.sync_gl_marker_type_for_mode(mode)
+
+func _on_top_spin_changed(value: float, target_control) -> void:
+	if _syncing_top_fill or not is_instance_valid(target_control):
+		return
+	target_control.value = value
+
+func _on_top_check_changed(pressed: bool, target_control) -> void:
+	if _syncing_top_fill or not is_instance_valid(target_control):
+		return
+	target_control.pressed = pressed
+
+func _on_top_option_changed(index: int, target_control) -> void:
+	if _syncing_top_fill or not is_instance_valid(target_control):
+		return
+	target_control.select(index)
+	target_control.emit_signal("item_selected", index)
+
+func _on_sidebar_mirror_changed(_value = null) -> void:
+	if not _syncing_top_fill:
+		_sync_top_fill_panel()
+
+func _sync_top_fill_panel() -> void:
+	if not is_instance_valid(_top_fill_panel):
+		return
+	_syncing_top_fill = true
+	var mode = _tool._active_mode if _tool else get_selected_mode()
+	for m in _top_fill_buttons:
+		var btn = _top_fill_buttons[m]
+		if is_instance_valid(btn):
+			btn.set_block_signals(true)
+			btn.pressed = (m == mode)
+			btn.set_block_signals(false)
+	for m in _top_fill_subpanels:
+		var sub = _top_fill_subpanels[m]
+		if is_instance_valid(sub):
+			sub.visible = (m == mode)
+	var smart_tiles = _pf_fill_selector != null and _pf_fill_selector.selected == 1
+	if _top_fill_controls.has("pf_type"):
+		_top_fill_controls["pf_type"].select(1 if smart_tiles else 0)
+	if _top_fill_controls.has("pf_pat_sub"):
+		_top_fill_controls["pf_pat_sub"].visible = not smart_tiles
+	if _top_fill_controls.has("pf_tile_erase"):
+		_top_fill_controls["pf_tile_erase"].visible = smart_tiles
+	var pairs = [
+		["pf_rot", _pf_pattern_panel.rotation_spin if _pf_pattern_panel else null],
+		["pf_outline", _pf_pattern_panel.outline_check if _pf_pattern_panel else null],
+		["pf_tile_erase", _pf_tile_panel._controls.get("erase") if _pf_tile_panel else null],
+		["wb_offset", _wb_wall_panel.offset_spin if _wb_wall_panel else null],
+		["wb_rev", _wb_wall_panel.reverse_check if _wb_wall_panel else null],
+		["wb_shadow", _wb_wall_panel.shadow_check if _wb_wall_panel else null],
+		["wb_bevel", _wb_wall_panel.bevel_check if _wb_wall_panel else null],
+		["pb_width", _pb_path_panel.width_spin if _pb_path_panel else null],
+		["pb_offset", _pb_path_panel.offset_spin if _pb_path_panel else null],
+		["pb_rev", _pb_path_panel.reverse_check if _pb_path_panel else null],
+		["pb_sort", _pb_path_panel.sorting_option if _pb_path_panel else null],
+		["rf_width", _rf_roof_panel.width_spin if _rf_roof_panel else null],
+		["rf_type", _rf_roof_panel.type_option if _rf_roof_panel else null],
+		["rf_place", _rf_roof_panel.placement_mode_option if _rf_roof_panel else null],
+		["rf_sort", _rf_roof_panel.sorting_option if _rf_roof_panel else null],
+		["wf_blend", _wf_water_panel.blend_spin if _wf_water_panel else null],
+		["wf_border", _wf_water_panel.border_check if _wf_water_panel else null],
+	]
+	for pair in pairs:
+		var top_ctrl = _top_fill_controls.get(pair[0])
+		var src_ctrl = pair[1]
+		if not is_instance_valid(top_ctrl) or not is_instance_valid(src_ctrl):
+			continue
+		top_ctrl.set_block_signals(true)
+		if top_ctrl is SpinBox and src_ctrl is Range:
+			top_ctrl.value = src_ctrl.value
+		elif top_ctrl is BaseButton and src_ctrl is BaseButton:
+			top_ctrl.pressed = src_ctrl.pressed
+			top_ctrl.disabled = src_ctrl.disabled
+		elif top_ctrl is OptionButton and src_ctrl is OptionButton:
+			top_ctrl.select(src_ctrl.selected)
+		top_ctrl.set_block_signals(false)
+	_syncing_top_fill = false

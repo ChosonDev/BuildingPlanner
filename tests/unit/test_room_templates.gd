@@ -200,7 +200,7 @@ func test_room_templates_dropdown_add_rename_new_and_delete():
 	tool._room_builder._path_builder.active_width = 9.0
 	ui._on_room_template_selected(0)
 	assert_eq(tool.active_room_template, 0)
-	assert_eq(ui._rb_sub_mode_selector.selected, 2)
+	assert_eq(ui.get_rb_sub_mode(), 2)
 	assert_eq(tool._room_builder.active_outline_mode, 1)
 	assert_eq(ui._rb_outline_selector.selected, 0)
 	assert_true(ui._rb_path_container.visible)
@@ -270,7 +270,7 @@ func test_room_templates_switch_real_textures_and_all_visible_controls_a_b_a():
 		ui._rb_templates.emit_signal("item_selected", index)
 		assert_eq(tool.active_room_template, index)
 		var template = tool.room_templates[index]
-		assert_eq(ui._rb_sub_mode_selector.selected, template.sub_mode)
+		assert_eq(ui.get_rb_sub_mode(), template.sub_mode)
 		assert_eq(tool._room_builder.active_outline_mode, template.outline_mode)
 		assert_eq(ui._rb_wall_container.visible, template.outline_mode == 0)
 		assert_eq(ui._rb_path_container.visible, template.outline_mode == 1)

@@ -3,6 +3,39 @@
 All notable changes to BuildingPlanner will be documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.3.8] — 2026-11-28
+
+### Added
+- **GuidesLines top-center toolbar integration (GuidesLines 2.5.0+):** activating
+  Building Planner opens and acquires GuidesLines' floating top-center toolbar via
+  `GuidesLinesApi.acquire_top_bar()`, locking `Line`, `Path`, `Place/Move/Delete`,
+  `Cut`, and template capture buttons while keeping `Shape`, `Template`, `Fill`, and
+  the 5 supported `Overlap` modes active.
+- **Custom Row 2 Fill bar:** clicking `Fill` in the top bar opens Building Planner's
+  compact toolbar with a 5-tool switcher (`Floor`, `Wall`, `Path`, `Roof`, `Water`)
+  and quick-access settings synchronized two-way with the left sidebar and eyedropper
+  sampling.
+- **Marker right-click context menu:** right-clicking a marker on the canvas opens
+  GuidesLines' context menu via `GuidesLinesApi.open_marker_context_menu()` with
+  `Pick Settings`, `Save as Template`, and `Delete` for `Shape` markers (and
+  `Save as Template` / `Delete` for `Path` and `Line` markers), automatically closing
+  on tool switch and gating hover previews while open.
+- Unit tests in `tests/unit/test_top_bar_integration.gd` covering top-bar mode
+  switching, Row 2 compact setting sync, Overlap binding, wheel delegation,
+  `Difference` preview suppression, and marker context menu dispatch.
+
+### Changed
+- **Unified Room Builder controls:** clicking `Shape` or `Template` in the top bar
+  switches directly into Room Builder using live GuidesLines Row 2 shape/template
+  settings; the redundant `Sub-mode` dropdown was removed from the left sidebar and
+  bound two-way to GuidesLines' `Overlap` bar (`Normal` ↔ `Single`, `Merge`,
+  `Conforming`, `Wrapping`, `Difference`), including Room Template restore.
+- **Cleaner left sidebar:** hides the `Mode` card while GuidesLines' top bar is
+  active (automatically falling back to the sidebar `Mode` dropdown on older
+  GuidesLines versions).
+
+---
+
 ## [1.3.7] — 2026-11-28
 
 ### Changed

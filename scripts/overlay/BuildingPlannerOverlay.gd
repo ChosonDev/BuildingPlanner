@@ -71,6 +71,9 @@ func clear_preview() -> void:
 	update()
 
 func refresh_room_preview(room, position: Vector2, state: Dictionary) -> void:
+	if room.get("active_sub_mode") == 4: # RoomBuilder.SubMode.DIFFERENCE
+		clear_preview()
+		return
 	var geometry = room.get_preview_geometry(position, state)
 	if geometry.empty():
 		clear_preview()
@@ -419,6 +422,13 @@ func handle_content_input(event: InputEvent) -> void:
 			tool.handle_room_scroll(direction, event.alt)
 			get_tree().set_input_as_handled()
 			return
+
+	# ---- Right click — GuidesLines marker context menu ----
+	if event.button_index == BUTTON_RIGHT and event.pressed:
+		var world_pos_r: Vector2 = tool.cached_worldui.MousePosition
+		if tool.handle_canvas_right_click(world_pos_r, get_viewport().get_mouse_position()):
+			get_tree().set_input_as_handled()
+		return
 
 	# ---- Left click — apply canvas boundary guards ----
 	if event.button_index != BUTTON_LEFT or not event.pressed:

@@ -108,7 +108,6 @@ func test_late_api_registration_rebinds_existing_panels_and_invalidates_old_sele
 	ui._catalogs["Paths"] = {"items": [{"tooltip": "Old map"}]}
 	ui._pb_path_panel._sg.populate(ui._catalogs.Paths.items)
 	ui._pb_path_panel._populated = true
-	ui._rb_sub_mode_selector.select(4)
 	ui._on_rb_sub_mode(4)
 	ui._on_rb_outline_add(1)
 	ui._rb_pattern_panel.rotation_spin.value = 37

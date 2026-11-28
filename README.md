@@ -1,19 +1,29 @@
 # Building Planner
 
-**Version:** 1.3.7
+**Version:** 1.3.8
 **Author:** Choson  
-**Depends on:** [CreepyCre._Lib](https://github.com/CreepyCre/_Lib) · [GuidesLines](https://github.com/ChosonDev/GuidesLines) (v2.4.5+)
+**Depends on:** [CreepyCre._Lib](https://github.com/CreepyCre/_Lib) · [GuidesLines](https://github.com/ChosonDev/GuidesLines) (v2.5.0+ recommended, v2.4.5+ fallback)
 
 ---
 
 Generate Dungeondraft map content directly from [GuidesLines](https://github.com/ChosonDev/GuidesLines) markers.
 Select the **Building Planner** tool in the *Design* category of the Dungeondraft toolbar,
-then choose a mode from the left sidebar.
+then switch between marker-fill tools (`Fill` → `Floor`, `Wall`, `Path`, `Roof`, `Water`) and
+**Room Builder** (`Shape` / `Template` + `Overlap` modes) right from the top-center bar.
 
 ## Interface Layout
 
-- **Left sidebar (`Building Planner`):** mode selector and framed setting cards
+- **Top-center floating bar (via GuidesLines 2.5.0+):** opens automatically when
+  Building Planner is active. `Shape` and `Template` switch into **Room Builder**
+  with live shape/template controls and `Overlap` modes (`Single`, `Merge`,
+  `Conforming`, `Wrapping`, `Difference`); `Fill` shows the 5-tool switcher
+  (`Floor`, `Wall`, `Path`, `Roof`, `Water`) with compact key settings synced
+  two-way with the sidebar. Right-clicking a marker opens GuidesLines' context menu
+  (`Pick Settings` for Shapes, `Save as Template`, `Delete`).
+- **Left sidebar (`Building Planner`):** framed setting cards for the active tool
   (colors, offsets, layers, room templates, outline management, lighting, and water).
+  The `Mode` card hides automatically when the top bar is active and reappears as a
+  fallback on older GuidesLines versions.
 - **Right docked panel (`Resources`):** hosts the searchable texture/material grids
   and eyedropper **Pick** button for the active mode (Floor Pattern, Smart Tiles,
   Wall Texture, Path Texture, Roof Style). In **Room Builder**, the panel shows
@@ -358,20 +368,22 @@ clipped polygons. Acts as a no-op when no existing markers overlap the click pos
 | Dependency | Minimum version |
 |------------|----------------|
 | [CreepyCre._Lib](https://github.com/CreepyCre/_Lib) | any |
-| [GuidesLines](https://github.com/ChosonDev/GuidesLines) | **v2.4.5+** |
+| [GuidesLines](https://github.com/ChosonDev/GuidesLines) | **v2.5.0+** (v2.4.5+ fallback) |
 
 Optional: **Lievven.Snappy_Mod** — detected automatically; no configuration needed.  
 Optional: **[ColourAndModifyThings](https://github.com/Uchideshi/ColourAndModifyThings)** — enables path color picker in Path Builder and Room Builder (color persists across map reloads).
 
-BuildingPlanner 1.3.7 requires GuidesLines 2.4.5 or later, including its template,
-geometry and history-capture APIs. Dungeondraft's manifest dependency list records
-mod IDs only; install the required GuidesLines version separately. Missing API
-capabilities disable the affected preview and placement before changing the map.
+BuildingPlanner 1.3.8 recommends GuidesLines 2.5.0 or later for top-center toolbar
+integration, wheel parameter sync, and marker right-click context menus (older
+GuidesLines 2.4.5+ versions fall back to the left-sidebar `Mode` selector).
+Dungeondraft's manifest dependency list records mod IDs only; install the required
+GuidesLines version separately. Missing API capabilities disable the affected preview
+and placement before changing the map.
 
 ## Installation
 
 1. Install [CreepyCre._Lib](https://github.com/CreepyCre/_Lib)
-2. Install [GuidesLines](https://github.com/ChosonDev/GuidesLines) v2.4.5+
+2. Install [GuidesLines](https://github.com/ChosonDev/GuidesLines) v2.5.0+
 3. Download the latest `BuildingPlanner.zip` from [Releases](../../releases)
 4. Unzip into your Dungeondraft mods folder
 

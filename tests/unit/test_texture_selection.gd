@@ -164,7 +164,7 @@ func test_panel_signals_bind_all_settings_to_independent_room_and_standalone_fea
 	for index in range(5):
 		ui._mode_selector.emit_signal("item_selected", index)
 		assert_eq(tool._active_mode, ui._mode_selector.get_item_id(index))
-	ui._rb_sub_mode_selector.emit_signal("item_selected", 4)
+	ui.set_rb_sub_mode(4)
 	assert_eq(tool._room_builder.active_sub_mode, 4)
 	ui._rb_outline_add_path.emit_signal("pressed")
 	assert_eq(tool._room_builder.active_outline_mode, 1)

@@ -7,6 +7,15 @@ extends Reference
 const CLASS_NAME = "BuildingPlannerTool"
 const RoomTemplate = preload("../features/RoomTemplate.gd")
 const ROOM_DATA_KEY = "Choson.BuildingPlanner"
+const TOP_BAR_OWNER_ID = "Choson.BuildingPlanner"
+const OVERLAP_TO_SUB_MODE = {
+	"normal": 0,
+	"merge": 1,
+	"conforming": 2,
+	"wrapping": 3,
+	"difference": 4,
+}
+const SUB_MODE_TO_OVERLAP = ["normal", "merge", "conforming", "wrapping", "difference"]
 var room_templates = []
 var active_room_template = -1
 var _templates_world = null
@@ -51,6 +60,10 @@ var _water_fill = null   # WaterFill
 enum Mode { PATTERN_FILL = 1, WALL_BUILDER, PATH_BUILDER, ROOM_BUILDER, ROOF_BUILDER, WATER_FILL }
 
 var _active_mode: int = Mode.PATTERN_FILL  # Default to first mode
+var _last_fill_mode: int = Mode.PATTERN_FILL
+var _last_room_marker_type: String = "Shape"
+var _top_bar_acquired: bool = false
+var _syncing_gl_top_bar: bool = false
 var is_enabled: bool = false
 
 # Public GuidesLines state refreshed on activation, Room preview and Room clicks.
@@ -159,7 +172,9 @@ func Enable():
 		gl_tool_state = {}
 	# Restore the active mode from the UI selector.
 	_set_mode(_ui.get_selected_mode() if _ui else Mode.PATTERN_FILL)
+	_acquire_gl_top_bar()
 	if _ui:
+		_ui.update_top_bar_mode_state(_top_bar_acquired)
 		_ui.update_resource_panel_state()
 		_ui.try_build_grid_menus(_active_mode)
 
@@ -167,8 +182,10 @@ func Enable():
 func Disable():
 	cancel_sampling()
 	is_enabled = false
+	_release_gl_top_bar()
 	if _ui:
 		_ui.release_search_focus()
+		_ui.update_top_bar_mode_state(false)
 		_ui.update_resource_panel_state()
 	# Do NOT reset _active_mode here — the overlay already guards on is_enabled,
 	# and we need the mode to survive Disable/Enable cycles (e.g. SelectTool round-trip).
@@ -178,6 +195,113 @@ func Disable():
 	if _room_builder:
 		_room_builder.stop_preview()
 	_destroy_overlay()
+
+func _acquire_gl_top_bar() -> void:
+	if _gl_api == null or not _gl_api.has_method("acquire_top_bar"):
+		_top_bar_acquired = false
+		return
+	if _gl_api.has_signal("marker_type_changed") and not _gl_api.is_connected("marker_type_changed", self, "_on_gl_marker_type_changed"):
+		_gl_api.connect("marker_type_changed", self, "_on_gl_marker_type_changed")
+	if _gl_api.has_signal("overlap_mode_changed") and not _gl_api.is_connected("overlap_mode_changed", self, "_on_gl_overlap_mode_changed"):
+		_gl_api.connect("overlap_mode_changed", self, "_on_gl_overlap_mode_changed")
+	_syncing_gl_top_bar = true
+	if _gl_api.has_method("set_marker_type"):
+		if _active_mode == Mode.ROOM_BUILDER:
+			var current_type = gl_tool_state.get("active_marker_type", "")
+			if current_type in ["Shape", "Template"]:
+				_last_room_marker_type = current_type
+			else:
+				_gl_api.set_marker_type(_last_room_marker_type)
+		else:
+			_last_fill_mode = _active_mode
+			_gl_api.set_marker_type("Fill")
+	sync_gl_overlap_from_room_sub_mode()
+	var custom_panels = {}
+	if _ui and _ui.has_method("get_top_fill_panel"):
+		var fill_panel = _ui.get_top_fill_panel()
+		if fill_panel != null:
+			custom_panels["Fill"] = fill_panel
+	_top_bar_acquired = _gl_api.acquire_top_bar(TOP_BAR_OWNER_ID, {
+		"disabled_marker_types": ["Line", "Path"],
+		"disable_action_modes": true,
+		"disabled_overlap_modes": ["cut"],
+		"disable_template_capture": true,
+		"overlap_enabled_marker_types": ["Shape", "Template"],
+		"marker_type_tooltips": {
+			"Fill": "Build on existing markers (Floor, Wall, Path, Roof, Water)",
+		},
+		"custom_settings_panels": custom_panels,
+	})
+	if _top_bar_acquired and active_room_template < 0 and _room_builder:
+		_room_builder.shape_angle_offset = 0.0
+		_room_builder.shape_scale_factor = 1.0
+	_syncing_gl_top_bar = false
+
+func _release_gl_top_bar() -> void:
+	if _gl_api != null:
+		if _gl_api.has_method("close_marker_context_menu"):
+			_gl_api.close_marker_context_menu()
+		if _gl_api.has_signal("marker_type_changed") and _gl_api.is_connected("marker_type_changed", self, "_on_gl_marker_type_changed"):
+			_gl_api.disconnect("marker_type_changed", self, "_on_gl_marker_type_changed")
+		if _gl_api.has_signal("overlap_mode_changed") and _gl_api.is_connected("overlap_mode_changed", self, "_on_gl_overlap_mode_changed"):
+			_gl_api.disconnect("overlap_mode_changed", self, "_on_gl_overlap_mode_changed")
+		if _top_bar_acquired and _gl_api.has_method("release_top_bar"):
+			_gl_api.release_top_bar(TOP_BAR_OWNER_ID)
+	_top_bar_acquired = false
+	if _ui and _ui.has_method("park_top_fill_panel"):
+		_ui.park_top_fill_panel()
+
+func _on_gl_marker_type_changed(marker_type: String) -> void:
+	if not is_enabled or _syncing_gl_top_bar:
+		return
+	if marker_type == "Fill":
+		if _ui and _ui.has_method("select_mode"):
+			_ui.select_mode(_last_fill_mode)
+		else:
+			_set_mode(_last_fill_mode)
+	elif marker_type in ["Shape", "Template"]:
+		_last_room_marker_type = marker_type
+		if _ui and _ui.has_method("select_mode"):
+			_ui.select_mode(Mode.ROOM_BUILDER)
+		else:
+			_set_mode(Mode.ROOM_BUILDER)
+
+func _on_gl_overlap_mode_changed(mode: String) -> void:
+	if not is_enabled or _syncing_gl_top_bar:
+		return
+	if not OVERLAP_TO_SUB_MODE.has(mode):
+		return
+	var sub_mode = OVERLAP_TO_SUB_MODE[mode]
+	if _ui and _ui.has_method("set_rb_sub_mode"):
+		_ui.set_rb_sub_mode(sub_mode, false)
+	elif _room_builder:
+		_room_builder.active_sub_mode = sub_mode
+
+func sync_gl_overlap_from_room_sub_mode() -> void:
+	if _gl_api == null or not _gl_api.has_method("set_overlap_mode"):
+		return
+	var sub_mode = _room_builder.active_sub_mode if _room_builder else (_ui.get_rb_sub_mode() if _ui and _ui.has_method("get_rb_sub_mode") else 0)
+	if sub_mode < 0 or sub_mode >= SUB_MODE_TO_OVERLAP.size():
+		return
+	var prev = _syncing_gl_top_bar
+	_syncing_gl_top_bar = true
+	_gl_api.set_overlap_mode(SUB_MODE_TO_OVERLAP[sub_mode])
+	_syncing_gl_top_bar = prev
+
+func sync_gl_marker_type_for_mode(mode: int) -> void:
+	if mode != Mode.ROOM_BUILDER:
+		_last_fill_mode = mode
+	if not is_enabled or not _top_bar_acquired or _syncing_gl_top_bar:
+		return
+	if _gl_api == null or not _gl_api.has_method("set_marker_type"):
+		return
+	var prev = _syncing_gl_top_bar
+	_syncing_gl_top_bar = true
+	if mode == Mode.ROOM_BUILDER:
+		_gl_api.set_marker_type(_last_room_marker_type)
+	else:
+		_gl_api.set_marker_type("Fill")
+	_syncing_gl_top_bar = prev
 
 # Called every frame while the mod is loaded (from BuildingPlanner.gd).
 func Update(_delta):
@@ -370,8 +494,13 @@ func select_room_template(index: int) -> bool:
 		cancel_sampling()
 		_clear_previews()
 		active_room_template = -1
-		if _room_builder: _room_builder.room_template = null
+		if _room_builder:
+			_room_builder.room_template = null
+			if _top_bar_acquired:
+				_room_builder.shape_angle_offset = 0.0
+				_room_builder.shape_scale_factor = 1.0
 		_refresh_shape_state()
+		if _ui: _ui.update_room_overrides()
 		return true
 	if not _room_builder or not _ui: return false
 	if not _ui.apply_room_template(room_templates[index]): return false
@@ -380,6 +509,7 @@ func select_room_template(index: int) -> bool:
 	active_room_template = index
 	_room_builder.room_template = room_templates[index]
 	_refresh_shape_state()
+	if _ui: _ui.update_room_overrides()
 	return true
 
 func is_mouse_on_canvas() -> bool:
@@ -391,6 +521,10 @@ func is_mouse_on_canvas() -> bool:
 	if is_instance_valid(tool_panel) and tool_panel.is_visible_in_tree() and Rect2(Vector2.ZERO, tool_panel.rect_size).has_point(tool_panel.get_local_mouse_position()):
 		return false
 	if _ui and _ui.has_method("is_mouse_over_right_panel") and _ui.is_mouse_over_right_panel():
+		return false
+	if _gl_api != null and _gl_api.has_method("is_mouse_over_top_bar") and _gl_api.is_mouse_over_top_bar():
+		return false
+	if _gl_api != null and _gl_api.has_method("is_marker_context_menu_open") and _gl_api.is_marker_context_menu_open():
 		return false
 	var editor = parent_mod.Global.Editor
 	if editor is Node and is_instance_valid(editor):
@@ -466,6 +600,8 @@ func _set_mode(mode: int):
 	if mode != _active_mode:
 		_clear_previews()
 	_active_mode = mode
+	if mode != Mode.ROOM_BUILDER:
+		_last_fill_mode = mode
 
 # ============================================================================
 # EXECUTE ACTIONS (called from UI)
@@ -508,11 +644,34 @@ func handle_canvas_click(world_pos: Vector2) -> bool:
 	feature.build_at(world_pos)
 	return true
 
+## Opens GuidesLines' marker context menu with actions relevant to BuildingPlanner.
+func handle_canvas_right_click(world_pos: Vector2, screen_pos: Vector2) -> bool:
+	if _gl_api == null or not _gl_api.has_method("open_marker_context_menu"):
+		return false
+	var marker = null
+	if _gl_api.has_method("find_nearest_marker_by_geometry_quiet"):
+		marker = _gl_api.find_nearest_marker_by_geometry_quiet(world_pos, 20.0)
+	var actions = ["save_template", "delete"]
+	if marker is Dictionary and marker.get("marker_type", "") == "Shape":
+		actions = ["pick_settings", "save_template", "delete"]
+	return _gl_api.open_marker_context_menu(world_pos, screen_pos, {
+		"radius": 20.0,
+		"actions": actions,
+	})
+
 ## Called by BuildingPlannerOverlay on scroll wheel while in Room Builder mode.
 ## [direction]: +1 = wheel up, -1 = wheel down.
 ## [alt_held]:  true when Alt is held — adjusts scale instead of rotation.
 func handle_room_scroll(direction: int, alt_held: bool) -> void:
 	if not _room_builder:
+		return
+	if active_room_template < 0 and _top_bar_acquired and _gl_api != null and _gl_api.has_method("adjust_placement_with_wheel"):
+		_room_builder.shape_angle_offset = 0.0
+		_room_builder.shape_scale_factor = 1.0
+		_gl_api.adjust_placement_with_wheel(direction, alt_held)
+		_refresh_shape_state()
+		if _ui:
+			_ui.update_room_overrides()
 		return
 	if alt_held:
 		_room_builder.adjust_scale(direction * _room_builder.SCALE_STEP)
