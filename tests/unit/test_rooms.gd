@@ -225,6 +225,185 @@ func native_room_state(room):
 		state.append(data)
 	return state
 
+func make_distortion_planner(pair):
+	var root = ProjectSettings.globalize_path("res://").plus_file("..").simplify_path()
+	var planner = load(root.plus_file("scripts/tool/BuildingPlannerTool.gd")).new(pair.room._parent_mod)
+	planner._gl_api = pair.api
+	planner._room_builder = pair.room
+	planner.cached_world = pair.tool.cached_world
+	planner._active_mode = planner.Mode.ROOM_BUILDER
+	planner.is_enabled = true
+	pair.room._parent_mod.Global.Editor.IsSnapping = false
+	planner._acquire_gl_top_bar()
+	return planner
+
+func test_distortion_integration_room_shape_preview_build_seed_and_undo():
+	var pair = make_template_room(Room.SubMode.SINGLE)
+	var planner = make_distortion_planner(pair)
+	pair.api.set_marker_type("Shape")
+	pair.tool.set_shape_preset(pair.tool.SHAPE_SQUARE)
+	pair.tool.set_distortion_enabled(true)
+	pair.tool.set_distortion_value(true, "wave")
+	pair.tool.set_distortion_random(true)
+	var pos = Vector2(1000, 1000)
+	var state = pair.api.get_placement_state()
+	var preview_seed = state.distortion_settings.seed
+	pair.room.update_preview(pos, state)
+	var marker = pair.room.get_preview_geometry(pos, state)[0]
+	assert_true(marker.polygon.size() > 4)
+	assert_eq_deep(pair.tool._api_preview.markers[0].polygon, marker.polygon)
+	var level = planner.cached_world.Level
+	level.Walls.fail = true
+	assert_true(planner.handle_canvas_click(pos))
+	assert_eq(records.size(), 0)
+	assert_eq(pair.api.get_placement_state().distortion_settings.seed, preview_seed)
+	level.Walls.fail = false
+	assert_true(planner.handle_canvas_click(pos))
+	assert_eq(records.size(), 1)
+	assert_ne(pair.api.get_placement_state().distortion_settings.seed, preview_seed)
+	assert_eq_deep(level.Walls.get_child(0).data.points, marker.polygon)
+	var after = native_room_state(pair.room)
+	records.back().undo()
+	assert_eq_deep(native_room_state(pair.room), [[], [], []])
+	records.back().redo()
+	assert_eq_deep(native_room_state(pair.room), after)
+	planner.shutdown()
+	release_template_room(pair)
+	yield(get_tree(), "idle_frame")
+
+func test_distortion_integration_path_closes_as_shape_through_planner_canvas():
+	var pair = make_template_room(Room.SubMode.CONFORM)
+	pair.api.set_marker_type("Line")
+	var planner = make_distortion_planner(pair)
+	var config = pair.tool.ui._external_session.config
+	assert_eq(config.disabled_marker_types, ["Line"])
+	assert_eq(config.overlap_enabled_marker_types, ["Shape", "Template", "Path"])
+	assert_true(config.disable_action_modes)
+	assert_eq(config.hidden_sections, ["action_modes"])
+	assert_true(config.hide_path_arrow)
+	assert_true(config.disable_template_capture)
+	assert_eq(config.disabled_overlap_modes, ["cut"])
+	assert_eq(pair.api.get_marker_type(), "Shape")
+	pair.api.set_marker_type("Path")
+	pair.api.set_marker_type("Line")
+	assert_eq(pair.api.get_marker_type(), "Path", "A programmatic Line selection must preserve the active Room type")
+	pair.tool.set_close_path_as_shape(true)
+	pair.tool.set_distortion_enabled(true)
+	pair.tool.set_distortion_value(true, "wave")
+	var first = Vector2(800, 800)
+	for offset in [Vector2.ZERO, Vector2(300, 0), Vector2(300, 300), Vector2(0, 300)]:
+		assert_true(planner.handle_canvas_click(first + offset))
+	assert_eq(records.size(), 0)
+	var state = pair.api.get_placement_state()
+	pair.room.update_preview(first, state)
+	var preview = pair.room.get_preview_geometry(first, state)[0]
+	assert_eq(preview.marker_type, "Shape")
+	assert_eq(preview.distortion.wave_fit.cycles, 5.0)
+	assert_true(planner.handle_canvas_click(first))
+	assert_false(pair.api.get_placement_state().path_placement_active)
+	assert_eq(records.size(), 1)
+	var placed = pair.api.get_markers().back()
+	assert_eq(placed.marker_type, "Shape")
+	assert_eq_deep(pair.api.get_shape_polygon(placed.id).polygon, preview.polygon)
+	assert_eq_deep(planner.cached_world.Level.Walls.get_child(0).data.points, preview.polygon)
+	assert_true(planner.handle_canvas_click(first))
+	assert_true(planner.cancel_room_path())
+	assert_false(pair.api.get_placement_state().path_placement_active)
+	assert_eq(records.size(), 1)
+	var open_start = Vector2(1400, 1400)
+	var open_end = open_start + Vector2(512, 0)
+	var marker_count = pair.api.get_marker_count()
+	pair.tool.set_path_end_arrow(true)
+	assert_true(planner.handle_canvas_click(open_start))
+	assert_true(planner.handle_canvas_click(open_end))
+	pair.room.update_preview(open_end, pair.api.get_placement_state())
+	assert_false(pair.tool._api_preview.markers[0].path_end_arrow)
+	assert_true(pair.tool.active_path_end_arrow)
+	assert_true(planner.handle_canvas_right_click(open_end, Vector2.ZERO))
+	assert_eq(pair.api.get_marker_count(), marker_count)
+	var wall = planner.cached_world.Level.Walls.get_child(1).data
+	assert_false(wall.loop)
+	assert_eq(wall.points.front(), open_start)
+	assert_eq(wall.points.back(), open_end)
+	assert_gt(wall.points.size(), 2)
+	pair.tool.set_distortion_value(false, "wave")
+	pair.tool.set_distortion_value(46.0, "strength")
+	pair.tool.set_distortion_value(1144126550, "seed")
+	var narrow_start = Vector2(2200, 2200)
+	for offset in [Vector2.ZERO, Vector2(400, 0), Vector2(400, 400), Vector2(220, 400),
+			Vector2(220, 55), Vector2(200, 55), Vector2(200, 400), Vector2(0, 400)]:
+		assert_true(planner.handle_canvas_click(narrow_start + offset))
+	var closure = narrow_start + Vector2(8, 7)
+	var narrow_state = pair.api.get_placement_state()
+	pair.room.update_preview(closure, narrow_state)
+	var fitted = pair.room.get_preview_geometry(closure, narrow_state)
+	assert_eq(fitted.size(), 1)
+	if not fitted.empty():
+		assert_between(fitted[0].distortion.settings.strength, 0.001, 45.999)
+		assert_true(planner.handle_canvas_click(closure))
+		assert_false(pair.api.get_placement_state().path_placement_active)
+		assert_eq_deep(planner.cached_world.Level.Walls.get_child(2).data.points, fitted[0].polygon)
+	planner.shutdown()
+	release_template_room(pair)
+	yield(get_tree(), "idle_frame")
+
+func test_path_spiral_room_angle_updates_preview_and_wheel_builds_rotated_outline():
+	var pair = make_template_room(Room.SubMode.SINGLE)
+	var planner = make_distortion_planner(pair)
+	pair.api.set_marker_type("Path")
+	pair.tool.set_path_subtype(1)
+	var pos = Vector2(800, 800)
+	var radius = pair.tool.active_path_spiral.inner_radius * planner.cached_world.Level.TileMap.CellSize.x
+	assert_almost_eq(pair.room.get_preview_geometry(pos, pair.api.get_placement_state())[0].outline_points[0], pos + Vector2(radius, 0), Vector2(0.001, 0.001))
+	pair.tool.set_spiral_value(90.0, "angle")
+	assert_almost_eq(pair.room.get_preview_geometry(pos, pair.api.get_placement_state())[0].outline_points[0], pos + Vector2(0, radius), Vector2(0.001, 0.001))
+	planner.handle_room_scroll(1, false)
+	assert_eq(pair.tool.active_path_spiral.angle, 95.0)
+	var outer_before = pair.tool.active_path_spiral.outer_radius
+	planner.handle_room_scroll(1, true)
+	assert_almost_eq(pair.tool.active_path_spiral.outer_radius, outer_before + 0.1, 0.001)
+	assert_eq(pair.tool.active_path_spiral.angle, 95.0)
+	var preview = pair.room.get_preview_geometry(pos, pair.api.get_placement_state())[0].outline_points
+	assert_almost_eq(preview[0], pos + Vector2(radius, 0).rotated(deg2rad(95.0)), Vector2(0.001, 0.001))
+	assert_true(planner.handle_canvas_click(pos))
+	assert_eq_deep(planner.cached_world.Level.Walls.get_child(0).data.points, preview)
+	planner.shutdown()
+	release_template_room(pair)
+	yield(get_tree(), "idle_frame")
+
+func test_distortion_integration_room_template_transforms_saved_local_base_and_wave_fit():
+	var pair = make_template_room(Room.SubMode.SINGLE)
+	var planner = make_distortion_planner(pair)
+	pair.api.set_marker_type("Template")
+	pair.tool.set_distortion_enabled(true)
+	pair.tool.set_distortion_value(true, "wave")
+	assert_true(planner.add_room_template())
+	var source = planner.room_templates[0]
+	var Template = load(ProjectSettings.globalize_path("res://").plus_file("../scripts/features/RoomTemplate.gd"))
+	var saved = Template.new()
+	assert_true(saved.load_data(JSON.parse(JSON.print(source.save())).result, planner._room_style_defaults()))
+	pair.room.room_template = saved
+	pair.room.shape_angle_offset = 90
+	pair.room.shape_scale_factor = 1.5
+	pair.tool.set_distortion_enabled(false)
+	var pos = Vector2(800, 900)
+	var snapshot = saved.state.duplicate()
+	snapshot.ready = true
+	var stamped = pair.room.get_preview_geometry(pos, snapshot)
+	assert_eq(stamped.size(), 2)
+	var before = saved.geometry[0].distortion
+	var after = stamped[0].distortion
+	assert_almost_eq(after.wave_fit.period, before.wave_fit.period * 1.5, 0.001)
+	assert_eq(after.wave_fit.cycles, before.wave_fit.cycles)
+	assert_almost_eq(after.settings.strength, before.settings.strength * 1.5, 0.001)
+	var base = Vector2(before.base[0][0], before.base[0][1])
+	assert_almost_eq(Vector2(after.base[0][0], after.base[0][1]), base.rotated(PI * 0.5) * 1.5, Vector2(0.001, 0.001))
+	assert_true(pair.room.build_room_at(pos, snapshot))
+	assert_eq_deep(planner.cached_world.Level.Walls.get_child(0).data.points, stamped[0].polygon)
+	planner.shutdown()
+	release_template_room(pair)
+	yield(get_tree(), "idle_frame")
+
 func test_template_integration_group_single_uses_shared_transforms_and_one_compound_undo():
 	var pair = make_template_room(Room.SubMode.SINGLE)
 	var room = pair.room

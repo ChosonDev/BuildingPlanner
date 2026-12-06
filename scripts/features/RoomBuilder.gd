@@ -38,9 +38,12 @@ var _shape_parameters = [0.0, 0.0, 0]
 var _supported_modes = []
 var _supports_preview = false
 var _supports_templates = false
+var supports_resolved_geometry = false
+var top_bar_owner = ""
 var room_template = null # Selected independent RoomTemplate, or live GuidesLines state.
 var _preview_geometry_key = []
 var _preview_geometry_cache = []
+var _draft_preview = []
 const SUB_MODE_METHODS = ["place_shape_marker_plain", "place_shape_merge", "place_shape_conforming", "place_shape_wrapping", "apply_shape_difference"]
 const REQUIRED_API_METHODS = ["delete_marker", "is_ready", "begin_history_capture", "end_history_capture"]
 
@@ -247,6 +250,7 @@ func _init(gl_api, logger, parent_mod = null):
 	_supported_modes[1] = _supported_modes[1] and _supported_modes[0]
 	_supports_preview = gl_api != null and gl_api.has_method("set_shape_preview") and gl_api.has_method("clear_shape_preview")
 	_supports_templates = supported and gl_api.has_method("get_template_markers") and gl_api.has_method("apply_marker_geometry")
+	supports_resolved_geometry = _supports_templates and gl_api.has_method("get_active_marker_geometry") and gl_api.has_method("set_resolved_marker_preview") and gl_api.has_method("transform_marker_geometry")
 	_pattern_fill = PatternFill.new(gl_api, logger, parent_mod)
 	_smart_tile_fill = SmartTileFill.new(gl_api, logger, parent_mod)
 	_floor_state = RoomFloorState.new(_smart_tile_fill)
@@ -272,9 +276,21 @@ var active_sub_mode: int = SubMode.SINGLE
 ## Parameters:
 ##   world_pos    - MousePosition from WorldUI (world-space Vector2)
 ##   state        - public placement state (legacy Shape state also supported)
-func update_preview(world_pos: Vector2, state: Dictionary) -> void:
+func update_preview(world_pos: Vector2, state: Dictionary, draw_geometry: bool = true) -> void:
 	if not _gl_api:
 		return
+	if uses_resolved_geometry(state):
+		if not _can_build(world_pos, state, [1]):
+			stop_preview()
+			return
+		if is_path_draft(state):
+			if draw_geometry:
+				_draft_preview = _gl_api.preview_external_path(top_bar_owner, world_pos)
+		else:
+			_gl_api.set_resolved_marker_preview(world_pos, get_preview_geometry(world_pos, state), draw_geometry)
+		_preview_active = draw_geometry
+		return
+	if not draw_geometry: return
 	if state.get("active_marker_type") == "Template":
 		if room_template != null:
 			stop_preview() # The owned room overlay draws the saved geometry.
@@ -302,28 +318,49 @@ func stop_preview() -> void:
 	if is_instance_valid(_gl_api) and _preview_active:
 		_gl_api.clear_shape_preview()
 	_preview_active = false
+	_draft_preview = []
+
+func uses_resolved_geometry(state: Dictionary) -> bool:
+	if not supports_resolved_geometry: return false
+	var kind = state.get("active_marker_type", "Shape")
+	if room_template != null: return kind == "Template"
+	if kind == "Path": return top_bar_owner != ""
+	if kind == "Line": return false
+	return kind == "Template" or state.get("distortion_active", false) or state.get("active_shape_preset") == "Spiral"
+
+func is_path_draft(state: Dictionary) -> bool:
+	return top_bar_owner != "" and room_template == null and state.get("active_marker_type") == "Path" and state.get("active_path_subtype") == "Freeform" and supports_resolved_geometry and _gl_api.has_method("preview_external_path")
 
 ## Read-only placement footprint; never create temporary markers for a preview.
 func get_preview_geometry(world_pos: Vector2, state: Dictionary) -> Array:
 	var template = state.get("active_marker_type") == "Template"
-	var args = [1] if template else _shape_args(state)
+	var resolved = uses_resolved_geometry(state)
+	var args = [1] if template or resolved else _shape_args(state)
 	if not _can_build(world_pos, state, args): return []
+	if is_path_draft(state): return _draft_preview
 	var level = BuildingPlannerUtils.resolve_level(_parent_mod)
 	var tile_map = level.get("TileMap") if level else null
 	var cell = tile_map.CellSize if tile_map != null else null
-	if not template and (not cell is Vector2 or cell.x <= 0 or cell.y <= 0 or is_inf(cell.x) or is_inf(cell.y) or is_nan(cell.x) or is_nan(cell.y)): return []
+	if not template and not resolved and (not cell is Vector2 or cell.x <= 0 or cell.y <= 0 or is_inf(cell.x) or is_inf(cell.y) or is_nan(cell.x) or is_nan(cell.y)): return []
 	var revision = _gl_api.get_geometry_revision() if template and _gl_api.has_method("get_geometry_revision") else -1
 	var key = [world_pos, cell, level.get_instance_id() if level is Object else level,
-		template, args[0], args[1] if not template else 0, args[2] if not template else 0,
+		template, resolved, args.duplicate(),
 		shape_angle_offset, shape_scale_factor, room_template,
 		state.get("active_template_id"), state.get("active_template_index"),
-		state.get("template_rotation_offset"), state.get("template_scale"), revision]
+		state.get("template_rotation_offset"), state.get("template_scale"), revision,
+		state.get("active_marker_type"), state.get("active_shape_radius"), state.get("active_shape_angle"),
+		state.get("active_shape_sides"), state.get("active_shape_preset"), state.get("active_shape_spiral", {}).values(),
+		state.get("placement_parameters"), state.get("distortion_enabled"), state.get("distortion_settings", {}).values(), state.get("active_color")]
 	# Old template APIs have no revision token: keep polling those sources fresh.
 	var cacheable = not template or room_template != null or revision != -1
 	if cacheable and key == _preview_geometry_key: return _preview_geometry_cache
 	_preview_geometry_key = key
+	_preview_geometry_cache = []
 	if template:
 		_preview_geometry_cache = _template_batch(world_pos)
+		return _preview_geometry_cache
+	if resolved:
+		_preview_geometry_cache = _active_marker_batch(world_pos)
 		return _preview_geometry_cache
 	var points = []
 	for i in range(args[2]):
@@ -352,19 +389,20 @@ func on_map_changed() -> void:
 ## Dispatches to the active sub-mode.
 ## [state] is the gl_tool_state snapshot from BuildingPlannerTool.
 ## Returns true on success.
-func build_room_at(coords: Vector2, state: Dictionary) -> bool:
+func build_room_at(coords: Vector2, state: Dictionary, draft: Dictionary = {}) -> bool:
 	# Snapshot click arguments; API signal callbacks may refresh the preview.
 	var template = state.get("active_marker_type") == "Template"
-	var args = [1] if template else _shape_args(state).duplicate()
+	var resolved = uses_resolved_geometry(state)
+	var args = [1] if template or resolved else _shape_args(state).duplicate()
 	if not _can_build(coords, state, args):
 		if LOGGER: LOGGER.error("RoomBuilder: placement cancelled; invalid shape settings, unsupported mode or GuidesLinesApi not ready.")
 		return false
 	if not BuildingPlannerUtils.resolve_level(_parent_mod):
 		if LOGGER: LOGGER.error("RoomBuilder: World/Level not loaded.")
 		return false
-	var batch = _template_batch(coords) if template else []
-	if template and batch.empty():
-		if LOGGER: LOGGER.error("RoomBuilder: selected template has no buildable geometry; nothing was changed.")
+	var batch = _template_batch(coords) if template else (_validate_marker_batch([draft]) if not draft.empty() else (_active_marker_batch(coords) if resolved else []))
+	if (template or resolved) and batch.empty():
+		if LOGGER: LOGGER.error("RoomBuilder: no buildable geometry at this position.")
 		return false
 	if not _gl_api.begin_history_capture():
 		if LOGGER: LOGGER.error("RoomBuilder: GuidesLinesApi rejected begin_history_capture; room placement cancelled.")
@@ -373,7 +411,7 @@ func build_room_at(coords: Vector2, state: Dictionary) -> bool:
 	_floor_state.reset_contexts()
 	_difference_noop = false
 	var success = true
-	if template:
+	if template or resolved:
 		var all_noop = true
 		for marker in batch:
 			if marker.marker_type == "Shape":
@@ -397,10 +435,16 @@ func build_room_at(coords: Vector2, state: Dictionary) -> bool:
 		_operation.undo()
 	elif _operation.has_changes():
 		BuildingPlannerHistory.record_action(_parent_mod, LOGGER, _operation)
+		if room_template == null and state.get("distortion_active", false) and _gl_api.has_method("commit_distortion_placement"):
+			_gl_api.commit_distortion_placement(top_bar_owner)
 		if LOGGER: LOGGER.debug("RoomBuilder: compound history recorded.")
 	_operation = null
 	_floor_state.reset_contexts()
 	return success
+
+func _active_marker_batch(coords: Vector2) -> Array:
+	var marker = _gl_api.get_active_marker_geometry(coords, shape_angle_offset, shape_scale_factor)
+	return _validate_marker_batch([marker]) if not marker.empty() else []
 
 func _shape_args(state: Dictionary) -> Array:
 	var radius = state.get("active_shape_radius")
@@ -442,14 +486,25 @@ func _can_build(coords: Vector2, state: Dictionary, args: Array) -> bool:
 	return not (is_nan(coords.x) or is_nan(coords.y) or is_inf(coords.x) or is_inf(coords.y)) and is_instance_valid(_gl_api) and _gl_api.has_method("is_ready") and _gl_api.is_ready()
 
 func _template_batch(coords: Vector2) -> Array:
-	var batch = room_template.transformed_geometry(coords, shape_angle_offset, shape_scale_factor) if room_template != null else _gl_api.get_template_markers(coords, -1, shape_angle_offset, shape_scale_factor)
+	var batch
+	if room_template != null:
+		batch = room_template.transformed_geometry(coords, shape_angle_offset, shape_scale_factor, _gl_api if supports_resolved_geometry else null)
+	elif supports_resolved_geometry:
+		batch = _gl_api.get_template_markers(coords, -1, shape_angle_offset, shape_scale_factor, true)
+	else:
+		batch = _gl_api.get_template_markers(coords, -1, shape_angle_offset, shape_scale_factor)
+	return _validate_marker_batch(batch)
+
+func _validate_marker_batch(batch) -> Array:
 	if not batch is Array: return []
 	batch = batch.duplicate(true)
 	for marker in batch:
 		if not marker is Dictionary or not marker.get("position") is Vector2 or not marker.get("color") is Color: return []
 		if is_nan(marker.position.x) or is_inf(marker.position.x) or is_nan(marker.position.y) or is_inf(marker.position.y): return []
+		# GuidesLines already validates the sampled topology. Keep its short edges.
+		var exact = supports_resolved_geometry and marker.has("distortion")
 		if marker.get("marker_type") == "Shape":
-			marker["polygon"] = BuildingPlannerUtils.sanitize_polygon(marker.get("polygon"))
+			marker["polygon"] = BuildingPlannerUtils.sanitize_polygon(marker.get("polygon"), 0.0 if exact else 0.5, exact)
 			if marker.polygon.empty(): return []
 		elif marker.get("marker_type") in ["Line", "Path"]:
 			if not marker.get("outline_points") is Array or not marker.get("closed") is bool: return []
@@ -458,7 +513,7 @@ func _template_batch(coords: Vector2) -> Array:
 				if not point is Vector2 or is_nan(point.x) or is_inf(point.x) or is_nan(point.y) or is_inf(point.y): return []
 				if points.empty() or points.back() != point: points.append(point)
 			if points.size() < 2: return []
-			marker.outline_points = BuildingPlannerUtils.sanitize_polygon(points) if marker.closed else points
+			marker.outline_points = BuildingPlannerUtils.sanitize_polygon(points, 0.0 if exact else 0.5, exact) if marker.closed else points
 			if marker.outline_points.empty(): return []
 		else:
 			return []
@@ -554,7 +609,9 @@ func _build_room(coords, args, color, marker: Dictionary = {}) -> bool:
 		_cleanup_room(id)
 	if active_sub_mode == SubMode.CONFORM or active_sub_mode == SubMode.WRAP:
 		var id = result.get("marker_id", -1)
-		var polygon = BuildingPlannerUtils.sanitize_polygon(result.get("marker_polygon", []))
+		var raw = result.get("marker_polygon", [])
+		var exact = marker.has("distortion") and raw == marker.get("polygon")
+		var polygon = BuildingPlannerUtils.sanitize_polygon(raw, 0.0 if exact else 0.5, exact)
 		if typeof(id) != TYPE_INT or id < 0 or polygon.empty():
 			if LOGGER: LOGGER.error("RoomBuilder: invalid new marker ID or polygon from GuidesLinesApi.")
 			return false
@@ -594,7 +651,8 @@ func _place_single(coords, args, color, keep_marker, marker: Dictionary = {}) ->
 	if typeof(result) != TYPE_DICTIONARY or result.get("marker_id") != id or result.get("marker_type") != "Shape":
 		if LOGGER: LOGGER.error("RoomBuilder: get_shape_polygon returned a mismatched marker ID or type.")
 		return false
-	var polygon = BuildingPlannerUtils.sanitize_polygon(result.get("polygon", []))
+	var exact = marker.has("distortion") and supports_resolved_geometry
+	var polygon = BuildingPlannerUtils.sanitize_polygon(result.get("polygon", []), 0.0 if exact else 0.5, exact)
 	if polygon.empty():
 		if LOGGER: LOGGER.error("RoomBuilder: get_shape_polygon returned invalid geometry.")
 		return false

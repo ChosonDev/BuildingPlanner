@@ -164,9 +164,15 @@ func load_data(data, defaults: Array) -> bool:
 	outlines = loaded_outlines
 	return true
 
-func transformed_geometry(coords: Vector2, rotation: float, factor: float) -> Array:
+func transformed_geometry(coords: Vector2, rotation: float, factor: float, guides_api = null) -> Array:
 	var batch = geometry.duplicate(true)
-	for marker in batch:
+	for index in range(batch.size()):
+		var marker = batch[index]
+		if marker.has("distortion") or (marker.get("marker_subtype") == "Spiral" and guides_api != null):
+			if guides_api == null or not guides_api.has_method("transform_marker_geometry") or not guides_api.is_ready(): return []
+			batch[index] = guides_api.transform_marker_geometry(marker, coords, rotation, factor)
+			if batch[index].empty(): return []
+			continue
 		marker.position = coords + marker.position.rotated(deg2rad(rotation)) * factor
 		for key in ["polygon", "outline_points", "marker_points"]:
 			if marker.has(key):

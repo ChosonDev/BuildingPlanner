@@ -1,15 +1,15 @@
 # Building Planner
 
-**Version:** 1.3.8
+**Version:** 1.3.9
 **Author:** Choson  
-**Depends on:** [CreepyCre._Lib](https://github.com/CreepyCre/_Lib) · [GuidesLines](https://github.com/ChosonDev/GuidesLines) (v2.5.0+ recommended, v2.4.5+ fallback)
+**Depends on:** [CreepyCre._Lib](https://github.com/CreepyCre/_Lib) · [GuidesLines](https://github.com/ChosonDev/GuidesLines) (v2.5.2+ recommended, v2.4.5+ fallback)
 
 ---
 
 Generate Dungeondraft map content directly from [GuidesLines](https://github.com/ChosonDev/GuidesLines) markers.
 Select the **Building Planner** tool in the *Design* category of the Dungeondraft toolbar,
 then switch between marker-fill tools (`Fill` → `Floor`, `Wall`, `Path`, `Roof`, `Water`) and
-**Room Builder** (`Shape` / `Template` + `Overlap` modes) right from the top-center bar.
+**Room Builder** (`Shape`, `Template` or `Path`) right from the top-center bar.
 
 ## Interface Layout
 
@@ -20,6 +20,9 @@ then switch between marker-fill tools (`Fill` → `Floor`, `Wall`, `Path`, `Roof
   (`Floor`, `Wall`, `Path`, `Roof`, `Water`) with compact key settings synced
   two-way with the sidebar. Right-clicking a marker opens GuidesLines' context menu
   (`Pick Settings` for Shapes, `Save as Template`, `Delete`).
+- **Room Builder Path and Distortion (via GuidesLines 2.5.2+):** `Path` also
+  switches into Room Builder. The shared toolbar shows Distortion and Wave
+  settings, keeps Line locked, and hides Place, Move, Delete and Arrow controls.
 - **Left sidebar (`Building Planner`):** framed setting cards for the active tool
   (colors, offsets, layers, room templates, outline management, lighting, and water).
   The `Mode` card hides automatically when the top bar is active and reappears as a
@@ -256,6 +259,19 @@ closed Wall/Path outlines simultaneously, using the current GuidesLines Shape
 parameters (radius, angle, sides), or the selected template/group when the
 GuidesLines **Template** tab is active.
 
+With the GuidesLines 2.5.2 Distortion API, turn on **Distortion** in the shared
+toolbar to build from the same curved contour shown in the preview. **Wave**
+reports the fitted period and wave count for closed contours as you scale
+templates. Saved Room templates retain their resolved curves and scale their
+wave period with the rest of the geometry.
+
+Choose **Path** to draw a room outline point by point. Click the first point to
+close it, or right-click to finish an open Wall or Path outline without a floor.
+Enable **Close as Shape** to use Room Builder's overlap modes on closure. Press
+**Esc** or **Cancel Path** to discard the draft. Spiral Paths can also produce
+open outlines with one click. For a distorted Line, place it in GuidesLines and
+use the resulting Path as an existing outline or capture it in a template.
+
 Smart Tiles supports Single, Merge, Conforming, Wrapping and Difference with Wall
 or Path outlines. A room action includes marker edits, outlines, shared floor
 contours, tile IDs and cell colors in one undo/redo step. Removing or changing a
@@ -368,22 +384,19 @@ clipped polygons. Acts as a no-op when no existing markers overlap the click pos
 | Dependency | Minimum version |
 |------------|----------------|
 | [CreepyCre._Lib](https://github.com/CreepyCre/_Lib) | any |
-| [GuidesLines](https://github.com/ChosonDev/GuidesLines) | **v2.5.0+** (v2.4.5+ fallback) |
+| [GuidesLines](https://github.com/ChosonDev/GuidesLines) | **v2.5.2+** for Distortion and Path drafting, v2.5.0+ for the basic shared toolbar, v2.4.5+ for the sidebar fallback |
 
 Optional: **Lievven.Snappy_Mod** — detected automatically; no configuration needed.  
 Optional: **[ColourAndModifyThings](https://github.com/Uchideshi/ColourAndModifyThings)** — enables path color picker in Path Builder and Room Builder (color persists across map reloads).
 
-BuildingPlanner 1.3.8 recommends GuidesLines 2.5.0 or later for top-center toolbar
-integration, wheel parameter sync, and marker right-click context menus (older
-GuidesLines 2.4.5+ versions fall back to the left-sidebar `Mode` selector).
-Dungeondraft's manifest dependency list records mod IDs only; install the required
-GuidesLines version separately. Missing API capabilities disable the affected preview
-and placement before changing the map.
+BuildingPlanner 1.3.9 uses the API capabilities available in the installed
+GuidesLines version. Dungeondraft's manifest dependency list records mod IDs.
+Install GuidesLines separately to enable the features listed above.
 
 ## Installation
 
 1. Install [CreepyCre._Lib](https://github.com/CreepyCre/_Lib)
-2. Install [GuidesLines](https://github.com/ChosonDev/GuidesLines) v2.5.0+
+2. Install [GuidesLines](https://github.com/ChosonDev/GuidesLines) v2.5.2+
 3. Download the latest `BuildingPlanner.zip` from [Releases](../../releases)
 4. Unzip into your Dungeondraft mods folder
 

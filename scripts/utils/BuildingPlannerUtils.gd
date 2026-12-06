@@ -280,7 +280,7 @@ static func signed_area(points) -> float:
 ## Returns an open outline, or [] for malformed/degenerate geometry.
 ## Adjacent vertices within half a world pixel are merged; the input is untouched.
 ## Preserve GuidesLines' paired hole bridges and tangent-loop contact vertices.
-static func sanitize_polygon(value, epsilon: float = 0.5) -> Array:
+static func sanitize_polygon(value, epsilon: float = 0.5, polygon_validated: bool = false) -> Array:
 	if is_nan(epsilon) or is_inf(epsilon) or epsilon < 0:
 		return []
 	if typeof(value) != TYPE_ARRAY and typeof(value) != TYPE_VECTOR2_ARRAY:
@@ -300,7 +300,7 @@ static func sanitize_polygon(value, epsilon: float = 0.5) -> Array:
 		return []
 	# ponytail: O(n^2) edge checks; use a spatial index if large marker outlines need it.
 	var count = points.size()
-	if count == 3:
+	if polygon_validated or count == 3:
 		return points # Nonzero-area triangles have no non-adjacent edges.
 	for i in range(count):
 		var a = points[i]

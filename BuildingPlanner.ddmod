@@ -1,9 +1,9 @@
 {
   "name": "Building Planner",
   "unique_id": "Choson.BuildingPlanner",
-  "version": "1.3.8",
+  "version": "1.3.9",
   "author": "Choson",
-  "description": "Generate pattern and water fills, walls, paths, rooms, and roofs from GuidesLines markers and templates. Requires GuidesLines 2.5.0 or later for top-bar and context-menu integration (2.4.5+ fallback).",
+  "description": "Generate pattern and water fills, walls, paths, rooms, and roofs from GuidesLines markers and templates. Use GuidesLines 2.5.2 or later for Room Builder Distortion and Path drafting. GuidesLines 2.5.0+ provides the shared toolbar and context menu, with a sidebar fallback on 2.4.5+.",
   "dd_version": "1.1.1.1",
   "dependencies": ["CreepyCre._Lib", "Choson.GuidesLines"]
 }

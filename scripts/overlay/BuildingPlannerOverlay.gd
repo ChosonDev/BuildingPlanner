@@ -358,6 +358,10 @@ func _input(event: InputEvent) -> void:
 	if not tool or not tool.is_enabled:
 		return
 	if tool.get("_sampling_panel") == null:
+		if event is InputEventKey and event.pressed and event.scancode == KEY_ESCAPE and not get_viewport().gui_has_modal_stack():
+			var path_editor = tool.parent_mod.Global.Editor
+			if path_editor != null and path_editor.get("SearchHasFocus") != true and tool.has_method("cancel_room_path") and tool.cancel_room_path():
+				get_tree().set_input_as_handled()
 		return
 
 	# _input precedes GUI dispatch: leave modal input to the host window.

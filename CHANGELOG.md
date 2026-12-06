@@ -3,6 +3,22 @@
 All notable changes to BuildingPlanner will be documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.3.9] — 2026-12-06
+
+### Added
+
+- **Room Builder Distortion and Wave** with GuidesLines 2.5.2+. The preview and placement use the same contour, and closed waves display the fitted period and count.
+- **Path drafting** in the shared toolbar. Close an outline as a Shape to use the room overlap modes, or right-click to finish an open Wall or Path outline. Path Spiral supports one-click placement and mouse-wheel rotation.
+
+### Changed
+
+- The shared toolbar keeps Line locked and hides Place, Move, Delete and Path Arrow controls. GuidesLines 2.5.0+ still provides the basic shared toolbar, and 2.4.5+ retains the sidebar fallback.
+
+### Fixed
+
+- Saved Room templates rotate and scale distortion base points, strength and Wave periods together with the visible contour.
+- Random advances after a successful room build. Failed builds preserve the preview seed and roll back their edits.
+
 ## [1.3.8] — 2026-11-28
 
 ### Added

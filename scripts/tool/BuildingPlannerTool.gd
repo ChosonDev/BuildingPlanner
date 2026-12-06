@@ -62,6 +62,7 @@ enum Mode { PATTERN_FILL = 1, WALL_BUILDER, PATH_BUILDER, ROOM_BUILDER, ROOF_BUI
 var _active_mode: int = Mode.PATTERN_FILL  # Default to first mode
 var _last_fill_mode: int = Mode.PATTERN_FILL
 var _last_room_marker_type: String = "Shape"
+var _last_room_preview_pos = null
 var _top_bar_acquired: bool = false
 var _syncing_gl_top_bar: bool = false
 var is_enabled: bool = false
@@ -205,10 +206,14 @@ func _acquire_gl_top_bar() -> void:
 	if _gl_api.has_signal("overlap_mode_changed") and not _gl_api.is_connected("overlap_mode_changed", self, "_on_gl_overlap_mode_changed"):
 		_gl_api.connect("overlap_mode_changed", self, "_on_gl_overlap_mode_changed")
 	_syncing_gl_top_bar = true
+	var room_types = _room_marker_types()
+	var supports_path = "Path" in room_types
+	if not _last_room_marker_type in room_types:
+		_last_room_marker_type = "Shape"
 	if _gl_api.has_method("set_marker_type"):
 		if _active_mode == Mode.ROOM_BUILDER:
 			var current_type = gl_tool_state.get("active_marker_type", "")
-			if current_type in ["Shape", "Template"]:
+			if current_type in room_types:
 				_last_room_marker_type = current_type
 			else:
 				_gl_api.set_marker_type(_last_room_marker_type)
@@ -222,22 +227,28 @@ func _acquire_gl_top_bar() -> void:
 		if fill_panel != null:
 			custom_panels["Fill"] = fill_panel
 	_top_bar_acquired = _gl_api.acquire_top_bar(TOP_BAR_OWNER_ID, {
-		"disabled_marker_types": ["Line", "Path"],
+		"disabled_marker_types": ["Line"] if supports_path else ["Line", "Path"],
+		"enable_distortion": _room_builder != null and _room_builder.get("supports_resolved_geometry") == true,
+		"hide_path_arrow": true,
 		"disable_action_modes": true,
+		"hidden_sections": ["action_modes"],
 		"disabled_overlap_modes": ["cut"],
 		"disable_template_capture": true,
-		"overlap_enabled_marker_types": ["Shape", "Template"],
+		"overlap_enabled_marker_types": room_types,
 		"marker_type_tooltips": {
 			"Fill": "Build on existing markers (Floor, Wall, Path, Roof, Water)",
 		},
 		"custom_settings_panels": custom_panels,
 	})
+	if supports_path:
+		_room_builder.top_bar_owner = TOP_BAR_OWNER_ID if _top_bar_acquired else ""
 	if _top_bar_acquired and active_room_template < 0 and _room_builder:
 		_room_builder.shape_angle_offset = 0.0
 		_room_builder.shape_scale_factor = 1.0
 	_syncing_gl_top_bar = false
 
 func _release_gl_top_bar() -> void:
+	cancel_room_path()
 	if _gl_api != null:
 		if _gl_api.has_method("close_marker_context_menu"):
 			_gl_api.close_marker_context_menu()
@@ -248,6 +259,7 @@ func _release_gl_top_bar() -> void:
 		if _top_bar_acquired and _gl_api.has_method("release_top_bar"):
 			_gl_api.release_top_bar(TOP_BAR_OWNER_ID)
 	_top_bar_acquired = false
+	if "Path" in _room_marker_types(): _room_builder.top_bar_owner = ""
 	if _ui and _ui.has_method("park_top_fill_panel"):
 		_ui.park_top_fill_panel()
 
@@ -259,12 +271,19 @@ func _on_gl_marker_type_changed(marker_type: String) -> void:
 			_ui.select_mode(_last_fill_mode)
 		else:
 			_set_mode(_last_fill_mode)
-	elif marker_type in ["Shape", "Template"]:
+	elif marker_type in _room_marker_types():
 		_last_room_marker_type = marker_type
 		if _ui and _ui.has_method("select_mode"):
 			_ui.select_mode(Mode.ROOM_BUILDER)
 		else:
 			_set_mode(Mode.ROOM_BUILDER)
+	elif _top_bar_acquired:
+		sync_gl_marker_type_for_mode(_active_mode)
+
+func _room_marker_types() -> Array:
+	if _gl_api != null and _room_builder != null and _room_builder.get("supports_resolved_geometry") == true and _gl_api.has_method("edit_external_path") and _gl_api.has_method("cancel_external_path"):
+		return ["Shape", "Template", "Path"]
+	return ["Shape", "Template"]
 
 func _on_gl_overlap_mode_changed(mode: String) -> void:
 	if not is_enabled or _syncing_gl_top_bar:
@@ -319,17 +338,22 @@ func Update(_delta):
 		return
 	if level != _preview_level:
 		_clear_previews()
+		_last_room_preview_pos = null
 		_preview_level = level
 	if level == null or not is_mouse_on_canvas():
 		_clear_previews()
+		if level != null and _last_room_preview_pos != null and _active_mode == Mode.ROOM_BUILDER and _top_bar_acquired and _room_builder and _room_builder.get("supports_resolved_geometry") == true and _gl_api.has_method("is_mouse_over_top_bar") and _gl_api.is_mouse_over_top_bar():
+			_refresh_shape_state()
+			_room_builder.update_preview(_last_room_preview_pos, gl_tool_state, false)
 		return
 
 	# Drive Room Builder preview every frame while active
 	if _active_mode == Mode.ROOM_BUILDER and _room_builder and cached_worldui:
 		_refresh_shape_state()
-		_room_builder.update_preview(room_position(cached_worldui.MousePosition), gl_tool_state)
+		_last_room_preview_pos = room_position(cached_worldui.MousePosition)
+		_room_builder.update_preview(_last_room_preview_pos, gl_tool_state)
 		if is_instance_valid(_overlay):
-			_overlay.refresh_room_preview(_room_builder, room_position(cached_worldui.MousePosition), gl_tool_state)
+			_overlay.refresh_room_preview(_room_builder, _last_room_preview_pos, gl_tool_state)
 	elif is_instance_valid(_overlay):
 		var feature = null
 		match _active_mode:
@@ -468,7 +492,13 @@ func add_room_template() -> bool:
 	template.state["active_marker_type"] = "Template" if gl_tool_state.get("active_marker_type") == "Template" else "Shape"
 	if template.state.active_marker_type == "Template":
 		if not _gl_api.has_method("get_template_markers"): return false
-		template.geometry = _gl_api.get_template_markers(Vector2.ZERO)
+		template.geometry = _gl_api.get_template_markers(Vector2.ZERO, -1, 0.0, 1.0, true) if _room_builder.supports_resolved_geometry else _gl_api.get_template_markers(Vector2.ZERO)
+	elif _room_builder.uses_resolved_geometry(gl_tool_state):
+		if _room_builder.is_path_draft(gl_tool_state): return false
+		var marker = _gl_api.get_active_marker_geometry(Vector2.ZERO)
+		if marker.empty(): return false
+		template.state.active_marker_type = "Template"
+		template.geometry = [marker]
 	template.panels = _room_style_defaults()
 	for settings in template.panels:
 		settings.texture = settings.texture.resource_path if settings.texture is Texture else ""
@@ -505,6 +535,7 @@ func select_room_template(index: int) -> bool:
 	if not _room_builder or not _ui: return false
 	if not _ui.apply_room_template(room_templates[index]): return false
 	cancel_sampling()
+	cancel_room_path()
 	_clear_previews()
 	active_room_template = index
 	_room_builder.room_template = room_templates[index]
@@ -598,6 +629,7 @@ func create_ui_panel():
 func _set_mode(mode: int):
 	cancel_sampling()
 	if mode != _active_mode:
+		cancel_room_path()
 		_clear_previews()
 	_active_mode = mode
 	if mode != Mode.ROOM_BUILDER:
@@ -629,6 +661,8 @@ func handle_canvas_click(world_pos: Vector2) -> bool:
 			if not _room_builder:
 				return false
 			_refresh_shape_state()
+			if "Path" in _room_marker_types() and _room_builder.is_path_draft(gl_tool_state):
+				return _handle_room_path(world_pos)
 			_room_builder.build_room_at(room_position(world_pos), gl_tool_state)
 			return true
 		Mode.ROOF_BUILDER:
@@ -646,6 +680,10 @@ func handle_canvas_click(world_pos: Vector2) -> bool:
 
 ## Opens GuidesLines' marker context menu with actions relevant to BuildingPlanner.
 func handle_canvas_right_click(world_pos: Vector2, screen_pos: Vector2) -> bool:
+	if _active_mode == Mode.ROOM_BUILDER and "Path" in _room_marker_types():
+		_refresh_shape_state()
+		if _room_builder.is_path_draft(gl_tool_state) and _handle_room_path(world_pos, true):
+			return true
 	if _gl_api == null or not _gl_api.has_method("open_marker_context_menu"):
 		return false
 	var marker = null
@@ -658,6 +696,17 @@ func handle_canvas_right_click(world_pos: Vector2, screen_pos: Vector2) -> bool:
 		"radius": 20.0,
 		"actions": actions,
 	})
+
+func cancel_room_path() -> bool:
+	return _top_bar_acquired and is_instance_valid(_gl_api) and _gl_api.has_method("cancel_external_path") and _gl_api.cancel_external_path(TOP_BAR_OWNER_ID)
+
+func _handle_room_path(world_pos: Vector2, finish_open: bool = false) -> bool:
+	if not _top_bar_acquired or not _gl_api.has_method("edit_external_path") or not _gl_api.is_ready(): return false
+	var result = _gl_api.edit_external_path(TOP_BAR_OWNER_ID, room_position(world_pos), finish_open)
+	if result.empty(): return false
+	if not result.marker.empty() and _room_builder.build_room_at(result.marker.position, gl_tool_state, result.marker):
+		cancel_room_path()
+	return true
 
 ## Called by BuildingPlannerOverlay on scroll wheel while in Room Builder mode.
 ## [direction]: +1 = wheel up, -1 = wheel down.
